@@ -198,6 +198,11 @@ class PushToTalkHotkey:
         user32.UnhookWindowsHookEx(hook)
 
     def start(self) -> None:
+        # 一度止めたあとに start し直せるよう、状態を戻してから始める
+        self._ready.clear()
+        self._error = None
+        self._thread_id = 0
+        self.active = False
         self._thread = threading.Thread(target=self._run, name="hotkey-hook", daemon=True)
         self._thread.start()
         self._ready.wait(5)
@@ -208,3 +213,5 @@ class PushToTalkHotkey:
         if self._thread and self._thread_id:
             user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
             self._thread.join(2)
+        self._thread_id = 0
+        self.active = False

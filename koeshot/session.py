@@ -19,7 +19,6 @@ class Entry:
     process: str
     image: str  # AI に渡す画像（手書きの線を描き込み済み）
     raw_image: str  # 元画像
-    audio: str = ""
     duration: float = 0.0
     size: list[int] = field(default_factory=list)
     text: str = ""
@@ -102,7 +101,7 @@ class Session:
             if not e:
                 return
             self.entries.remove(e)
-            for name in (e.image, e.raw_image, e.audio):
+            for name in (e.image, e.raw_image):
                 if name:
                     (self.path / name).unlink(missing_ok=True)
             self.save()
