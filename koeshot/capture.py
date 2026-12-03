@@ -1,4 +1,4 @@
-"""アクティブウィンドウのキャプチャとカーソル位置の描き込み。"""
+"""画面・ウィンドウのキャプチャと、手書きの線の描き込み。"""
 from __future__ import annotations
 
 import ctypes
@@ -36,6 +36,37 @@ class MONITORINFO(ctypes.Structure):
 
 
 user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+
+# ---- ウィンドウ単体の中身を取る（PrintWindow）ための GDI ----
+gdi32 = ctypes.WinDLL("gdi32")
+PW_RENDERFULLCONTENT = 0x2  # DWM が持つ描画内容から取る（GPU で描くアプリも取れる）
+
+
+class BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+        ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long), ("biYPelsPerMeter", ctypes.c_long),
+        ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+user32.GetDC.argtypes = [wintypes.HWND]
+user32.GetDC.restype = wintypes.HDC
+user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+user32.PrintWindow.restype = wintypes.BOOL
+gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+gdi32.CreateCompatibleDC.restype = wintypes.HDC
+gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+gdi32.SelectObject.restype = wintypes.HGDIOBJ
+gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+gdi32.DeleteDC.argtypes = [wintypes.HDC]
+gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT, ctypes.c_void_p,
+                            ctypes.POINTER(BITMAPINFOHEADER), wintypes.UINT]
+gdi32.GetDIBits.restype = ctypes.c_int
 
 
 def enable_dpi_awareness() -> None:
@@ -103,6 +134,44 @@ def _window_rect(hwnd) -> tuple[int, int, int, int] | None:
     return r.left, r.top, r.right, r.bottom
 
 
+def print_window(hwnd, frame: tuple[int, int, int, int]) -> Image.Image | None:
+    """ウィンドウ自体の描画内容を取る。手前に別の窓が重なっていても写らない。
+
+    frame（影を除いた見た目の範囲）に切り抜いて返す。取れなかったり真っ黒だったりしたら None。
+    """
+    wr = wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(wr)):
+        return None
+    w, h = wr.right - wr.left, wr.bottom - wr.top
+    if w <= 0 or h <= 0:
+        return None
+    screen_dc = user32.GetDC(None)
+    mem_dc = gdi32.CreateCompatibleDC(screen_dc)
+    bmp = gdi32.CreateCompatibleBitmap(screen_dc, w, h)
+    old = gdi32.SelectObject(mem_dc, bmp)
+    try:
+        if not user32.PrintWindow(hwnd, mem_dc, PW_RENDERFULLCONTENT):
+            return None
+        bih = BITMAPINFOHEADER(biSize=ctypes.sizeof(BITMAPINFOHEADER), biWidth=w, biHeight=-h, biPlanes=1, biBitCount=32)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        if gdi32.GetDIBits(mem_dc, bmp, 0, h, buf, ctypes.byref(bih), 0) != h:
+            return None
+    finally:
+        gdi32.SelectObject(mem_dc, old)
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mem_dc)
+        user32.ReleaseDC(None, screen_dc)
+    img = Image.frombuffer("RGB", (w, h), buf.raw, "raw", "BGRX", 0, 1)
+    l, t, r, b = frame
+    img = img.crop((max(0, l - wr.left), max(0, t - wr.top), min(w, r - wr.left), min(h, b - wr.top)))
+    if img.width < 8 or img.height < 8:
+        return None
+    # 一部のアプリ（保護された動画、古い全画面ゲームなど）は真っ黒になる
+    if max(hi for _lo, hi in img.getextrema()) < 8:
+        return None
+    return img
+
+
 def _monitor_rect_at(x: int, y: int) -> tuple[int, int, int, int]:
     mon = user32.MonitorFromPoint(wintypes.POINT(x, y), MONITOR_DEFAULTTONEAREST)
     mi = MONITORINFO()
@@ -150,7 +219,8 @@ def grab(mode: str = "window", monitor="cursor") -> Shot:
     """mode="window": 前面ウィンドウだけ / mode="screen": 画面全体。
 
     monitor（画面全体のとき）: "cursor"=カーソルのあるモニター, "all"=全モニター, 数字=そのモニター。
-    どちらも「画面に見えているとおり」に撮る。
+    ウィンドウのときはそのウィンドウ自体の中身を撮る（手前に重なった窓は写らない）。
+    取れないアプリのときと画面全体のときは「画面に見えているとおり」に撮る。
     """
     cx, cy = cursor_pos()
     hwnd, title, process = _foreground()
@@ -160,6 +230,14 @@ def grab(mode: str = "window", monitor="cursor") -> Shot:
             rect = _window_rect(hwnd)
         if rect and rect[2] - rect[0] >= 8 and rect[3] - rect[1] >= 8:
             scope = "アクティブウィンドウ"
+            try:
+                img = print_window(hwnd, rect)
+            except Exception as e:
+                print(f"[capture] PrintWindow に失敗: {e!r}")
+                img = None
+            if img is not None:
+                return Shot(image=img, title=title, process=process, scope=scope)
+            print(f"[capture] {process or title} はウィンドウ単体で撮れないので、画面から撮ります")
         else:
             rect = None
     if rect is None:
