@@ -1,4 +1,4 @@
-"""マイク録音（押している間だけ）と合図音。"""
+"""マイク録音（押している間だけ）と合図音。録音はメモリ上だけで扱い、ファイルには保存しない。"""
 from __future__ import annotations
 
 import math
@@ -15,21 +15,85 @@ import sounddevice as sd
 RATE = 16000  # Whisper の入力サンプルレート
 
 
-def _resolve_device(spec):
+def _wasapi() -> int | None:
+    """WASAPI の番号。MME はデバイス名が31文字で切れるので、名前がそのまま出る WASAPI を優先して使う。"""
+    try:
+        for i, api in enumerate(sd.query_hostapis()):
+            if "WASAPI" in api["name"]:
+                return i
+    except Exception:
+        pass
+    return None
+
+
+def list_input_devices() -> list[str]:
+    """設定画面に出すマイクの名前の一覧（同じマイクが重複しないよう WASAPI のものだけ）。"""
+    api = _wasapi()
+    names: list[str] = []
+    for d in sd.query_devices():
+        if d["max_input_channels"] > 0 and (api is None or d["hostapi"] == api) and d["name"] not in names:
+            names.append(d["name"])
+    return names
+
+
+def resolve_device(spec):
+    """設定の値（マイク名・名前の一部・番号・None）を sounddevice のデバイス番号にする。None は既定のマイク。"""
     if spec is None or spec == "":
         return None
     if isinstance(spec, int):
         return spec
-    for i, d in enumerate(sd.query_devices()):
-        if d["max_input_channels"] > 0 and str(spec).lower() in d["name"].lower():
-            return i
+    devices = list(enumerate(sd.query_devices()))
+    api = _wasapi()
+    want = str(spec).lower()
+    for match in (lambda n: n.lower() == want, lambda n: want in n.lower()):  # 完全一致 → 部分一致
+        found = [i for i, d in devices if d["max_input_channels"] > 0 and match(d["name"])]
+        if found:
+            preferred = [i for i in found if devices[i][1]["hostapi"] == api]
+            return (preferred or found)[0]
     print(f"[audio] マイク '{spec}' が見つからないので既定のデバイスを使います")
     return None
 
 
+def _level(mono: np.ndarray) -> float:
+    rms = float(np.sqrt(np.mean(mono * mono))) if len(mono) else 0.0
+    return min(1.0, rms * 8)
+
+
+class MicMonitor:
+    """設定画面でマイクの入力レベルを見るためだけのもの。録音はせず、音量だけを測る。"""
+
+    def __init__(self):
+        self.level = 0.0
+        self._stream: sd.InputStream | None = None
+
+    def open(self, device) -> bool:
+        self.close()
+        try:
+            self._stream = sd.InputStream(device=resolve_device(device), channels=1, dtype="float32", callback=self._callback)
+            self._stream.start()
+            return True
+        except Exception as e:
+            print(f"[audio] マイクを開けませんでした: {e!r}")
+            self._stream = None
+            return False
+
+    def _callback(self, indata, frames, time_info, status):
+        self.level = _level(indata[:, 0])
+
+    def close(self) -> None:
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
+        self.level = 0.0
+
+
 class Recorder:
     def __init__(self, device=None):
-        self.device = _resolve_device(device)
+        self.device = resolve_device(device)
         self._chunks: list[np.ndarray] = []
         self._stream: sd.InputStream | None = None
         self._rate = RATE
@@ -40,8 +104,7 @@ class Recorder:
         mono = indata[:, 0].copy()
         with self._lock:
             self._chunks.append(mono)
-        rms = float(np.sqrt(np.mean(mono * mono))) if len(mono) else 0.0
-        self.level = min(1.0, rms * 8)
+        self.level = _level(mono)
 
     def start(self) -> None:
         self._chunks = []
@@ -69,21 +132,6 @@ class Recorder:
             n = int(len(audio) * RATE / self._rate)
             audio = np.interp(np.linspace(0, len(audio) - 1, n), np.arange(len(audio)), audio).astype(np.float32)
         return audio
-
-
-def save_wav(path: Path, audio: np.ndarray) -> None:
-    pcm = (np.clip(audio, -1, 1) * 32767).astype("<i2")
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(RATE)
-        w.writeframes(pcm.tobytes())
-
-
-def load_wav(path: Path) -> np.ndarray:
-    with wave.open(str(path), "rb") as w:
-        data = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2")
-    return (data.astype(np.float32) / 32767).copy()
 
 
 class Beeper:

@@ -425,6 +425,10 @@ class App:
         self._toast_kind = ""
         self._save_jobs: dict[int, str] = {}
         self._send_pending: Session | None = None
+        self.settings_win = None
+        self.restart_requested = False
+        # 再起動しないと反映されない設定の、起動したときの値（設定画面が「再起動で反映」を出すのに使う）
+        self.boot = {k: cfg.get(k) for k in ("model", "cpu_threads", "theme")}
         self.F = {
             "logo": ctk.CTkFont(DISPLAY_FONT, 17, "bold"),
             "key": ctk.CTkFont(NUM_FONT, 13, "bold"),
@@ -452,9 +456,17 @@ class App:
             self.ctrl.start()
         except Exception as e:
             messagebox.showerror("KoeShot", f"ホットキーを登録できませんでした。\n{e}")
-        self.keycap.configure(text=f" {self.ctrl.hotkey.label} ")
+        self.set_hotkey_label()
         self._render_session()
         root.after(40, self._poll)
+
+    def set_hotkey_label(self) -> None:
+        self.keycap.configure(text=f" {self.ctrl.hotkey.label} ")
+
+    def request_restart(self) -> None:
+        """KoeShot を開き直す（実際の起動し直しは app.main がウィンドウを閉じたあとに行う）。"""
+        self.restart_requested = True
+        self._on_close()
 
     def _place_in_work_area(self) -> None:
         """タスクバーに重ならないよう、作業領域に収まる高さにして中央に置く。"""
@@ -717,7 +729,7 @@ class App:
         txt.bind("<<Paste>>", lambda ev, eid=e.id: self.root.after(10, lambda: (self._schedule_text_save(eid), self._fit_text(txt))))
         txt.bind("<FocusIn>", lambda ev: txt.configure(border_color=T["ACCENT"]))
         txt.bind("<FocusOut>", lambda ev: txt.configure(border_color=T["INPUT"]))
-        self.cards[e.id] = {"frame": f, "num": num, "state": state, "text": txt, "retry": retry, "has_audio": bool(e.audio),
+        self.cards[e.id] = {"frame": f, "num": num, "state": state, "text": txt, "retry": retry,
                             "img": img, "pen": pen, "meta": meta}
         self._update_card(s, e)
 
@@ -735,7 +747,8 @@ class App:
         t, label = c["meta"].full
         c["meta"].configure(text=f"{t}   {_clip(label, 22 if e.status in ENTRY_STATES else 32)}")
         c["pen"].configure(text=f" 書き込み {len(e.strokes)}本" if e.strokes else " 線を書き込む")
-        if c["has_audio"] and e.status in ("done", "no_voice", "error"):
+        # 再認識は、文字起こしに失敗して音声がまだメモリに残っている項目だけ
+        if e.status == "error" and self.ctrl.has_audio(s, e.id):
             c["retry"].pack(side="right", before=c["state"])
         else:
             c["retry"].pack_forget()
@@ -898,6 +911,7 @@ class App:
         ed = self.editors.pop(eid, None)
         if ed and ed.top.winfo_exists():
             ed.top.destroy()
+        self.ctrl.forget_audio(s, eid)
         s.remove(eid)
         c = self.cards.pop(eid, None)
         if c:
@@ -959,14 +973,23 @@ class App:
         self.ctrl.new_session()
 
     def _open_config(self) -> None:
-        os.startfile(config.CONFIG_PATH)
-        self._flash("config.json を保存したら KoeShot を再起動すると反映されます", 6, "info")
+        from .ui_settings import SettingsWindow
+
+        if self.settings_win and self.settings_win.top.winfo_exists():
+            self.settings_win.top.lift()
+            self.settings_win.top.focus_force()
+            return
+        self.settings_win = SettingsWindow(self)
 
     def _on_close(self) -> None:
         self._flush_text_saves()
         s = self.ctrl.session
         if s and s.busy_count():
-            if not messagebox.askyesno("KoeShot", "文字起こし中の項目があります。終了しますか？\n（音声は保存されているので、次回「再認識」できます）"):
+            what = "再起動" if self.restart_requested else "終了"
+            if not messagebox.askyesno("KoeShot", f"文字起こし中の項目があります。{what}しますか？\n（録音は保存していないので、その項目は文字起こしされません）"):
+                self.restart_requested = False
                 return
+        if self.settings_win:
+            self.settings_win.close()
         self.ctrl.stop()
         self.root.destroy()

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import ctypes
+import subprocess
 import sys
 import tkinter as tk
 from ctypes import wintypes
@@ -18,12 +19,24 @@ from .ui import App, create_root
 __all__ = ["App", "create_root", "main"]
 
 
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel32.CreateMutexW.restype = wintypes.HANDLE
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+_MUTEX = None
+
+
 def _single_instance() -> bool:
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateMutexW.restype = wintypes.HANDLE
     global _MUTEX
     _MUTEX = kernel32.CreateMutexW(None, False, "Local\\KoeShot_single_instance")
     return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+
+
+def _restart() -> None:
+    """二重起動の目印を外してから、同じ Python で KoeShot を起動し直す。"""
+    if _MUTEX:
+        kernel32.CloseHandle(_MUTEX)
+    subprocess.Popen([sys.executable, "-m", "koeshot"], cwd=str(config.APP_DIR))
+    print("[app] 再起動します")
 
 
 def main() -> None:
@@ -39,8 +52,10 @@ def main() -> None:
         return
     cfg = config.load()
     root = create_root(cfg.get("theme"))
-    App(root, cfg)
+    app = App(root, cfg)
     root.mainloop()
+    if app.restart_requested:
+        _restart()
 
 
 if __name__ == "__main__":
