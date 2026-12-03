@@ -1,0 +1,21 @@
+[project]
+name = "koeshot"
+version = "0.1.0"
+description = "ホットキーを押している間、画面のスクショ＋音声の修正指示を集めて、まとめてAIに渡すツール"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "faster-whisper>=1.1",
+    "sounddevice>=0.5",
+    "numpy",
+    "mss>=9",
+    "pillow>=10",
+]
+
+[tool.uv]
+package = false
+# faster-whisper は音声「ファイル」の読み込みにだけ PyAV を使う。PyAV は FFmpeg を同梱し、
+# その中に GPL の x264 / x265 も含まれる。KoeShot は録音データを直接渡すので PyAV は不要なため、
+# 依存から外す（import だけ通るよう koeshot/transcribe.py で空のモジュールを置いている）。
+override-dependencies = ["av; sys_platform == 'never'"]

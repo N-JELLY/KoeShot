@@ -1,0 +1,9 @@
+# Python / uv
+.venv/
+__pycache__/
+*.pyc
+
+# 利用者ごとのデータ（撮影したスクショ・録音・設定・ログ）
+sessions/
+config.json
+koeshot.log

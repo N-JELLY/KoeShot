@@ -1,0 +1,3 @@
+* text=auto
+# cmd.exe は LF だけの .bat を誤って解釈することがあるので CRLF に固定
+*.bat text eol=crlf
