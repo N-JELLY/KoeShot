@@ -10,6 +10,8 @@ CONFIG_PATH = APP_DIR / "config.json"
 DEFAULTS: dict = {
     # 押している間だけ録音するキー。例: "f9", "ctrl+shift+space", "pause", "xbutton1"(マウスの戻るボタン)
     "hotkey": "f9",
+    # 配色: "graphite"（グラファイト）/ "sumi"（墨と朱）/ "teal"（白とティール）/ "amber"（アンバー）
+    "theme": "graphite",
     # セッション（スクショ・音声・feedback.md）の保存先。相対パスはこのツールのフォルダ基準
     "output_dir": "sessions",
     # 撮影範囲: "window"=アクティブウィンドウ / "screen"=画面全体

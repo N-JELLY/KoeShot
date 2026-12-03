@@ -25,6 +25,8 @@
 | click | 8.5.1 | BSD-3-Clause | https://github.com/pallets/click |
 | colorama | 0.4.6 | BSD-3-Clause | https://github.com/tartley/colorama |
 | ctranslate2 | 4.9.1 | MIT | https://github.com/OpenNMT/CTranslate2 |
+| customtkinter | 6.0.0 | CC0-1.0 | https://github.com/TomSchimansky/CustomTkinter |
+| darkdetect | 0.8.0 | BSD-3-Clause | https://github.com/albertosottile/darkdetect |
 | faster-whisper | 1.2.1 | MIT | https://github.com/SYSTRAN/faster-whisper |
 | filelock | 4.3.2 | MIT | https://github.com/tox-dev/filelock |
 | flatbuffers | 25.12.19 | Apache-2.0 | https://github.com/google/flatbuffers |
@@ -50,6 +52,11 @@
 | typing_extensions | 4.16.0 | PSF-2.0 | https://github.com/python/typing_extensions |
 
 Python 本体（uv が自動でダウンロードする場合）は PSF License です。
+
+## アイコンとフォント
+
+- アプリのアイコン（`koeshot/assets/icon.ico`、`icon.png`）は KoeShot 用に作ったもので、KoeShot と同じ MIT License です（`tools/make_icon.py` で生成）。
+- 画面の文字とボタンのアイコンには、Windows に入っているフォント（Yu Gothic UI、Segoe UI Variable、Segoe Fluent Icons / Segoe MDL2 Assets）を使います。フォント自体はこのリポジトリに含めておらず、配布もしません。
 
 ## パッケージに同梱されているバイナリについて
 
