@@ -10,19 +10,26 @@ import functools
 import math
 import os
 import queue
+import subprocess
 import threading
 import time
 import tkinter as tk
 import unicodedata
 from ctypes import wintypes
 from pathlib import Path
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 from . import config, theme
-from .capture import cursor_pos, list_monitors, render_strokes, stroke_width, work_area_for_window
+from .capture import (
+    cursor_pos,
+    list_monitors,
+    render_strokes,
+    stroke_width,
+    work_area_for_window,
+)
 from .controller import Controller
 from .session import Entry, Session
 from .theme import T
@@ -47,7 +54,7 @@ NUM_FONT = "Segoe UI Variable Text"
 G = {
     "send": "\uE724", "copy": "\uE8C8", "folder": "\uE8B7", "add": "\uE710", "settings": "\uE713",
     "delete": "\uE74D", "refresh": "\uE72C", "edit": "\uE70F", "undo": "\uE7A7", "erase": "\uE75C",
-    "close": "\uE711", "check": "\uE73E",
+    "close": "\uE711", "check": "\uE73E", "package": "\uE7B8",
 }
 _ICON_FONT_FILES = [Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / n for n in ("SegoeIcons.ttf", "segmdl2.ttf")]
 
@@ -481,10 +488,11 @@ class App:
             print(f"[ui] 位置を調整できませんでした: {e!r}")
 
     # ---- 部品 ----
-    def text_button(self, master, text: str, icon: str | None, command, color: str | None = None) -> ctk.CTkButton:
+    def text_button(self, master, text: str, icon: str | None, command, color: str | None = None,
+                    height: int = 30) -> ctk.CTkButton:
         color = color or T["TEXT"]
         return ctk.CTkButton(
-            master, text=text, image=glyph(icon, 14, color) if icon else None, compound="left", width=0, height=30,
+            master, text=text, image=glyph(icon, 14, color) if icon else None, compound="left", width=0, height=height,
             corner_radius=6, font=self.F["small"], fg_color="transparent", hover_color=T["HOVER"], text_color=color,
             command=command,
         )
@@ -553,8 +561,9 @@ class App:
         lh.pack(fill="x", padx=18, pady=(10, 4))
         self.count_label = ctk.CTkLabel(lh, text="指摘", font=F["small_bold"], text_color=T["MUTED"])
         self.count_label.pack(side="left")
+        self.text_button(lh, "新しいセッション", "add", self._new_session, color=T["MUTED"], height=24).pack(side="right")
         self.session_label = ctk.CTkLabel(lh, text="", font=F["small"], text_color=T["SUBTLE"])
-        self.session_label.pack(side="right")
+        self.session_label.pack(side="right", padx=(0, 6))
 
         # 下のボタン（一覧より先に pack して、一覧が残りの高さを使うようにする）
         foot = ctk.CTkFrame(self.root, fg_color="transparent")
@@ -565,8 +574,8 @@ class App:
         row = ctk.CTkFrame(foot, fg_color="transparent")
         row.pack(fill="x", padx=12, pady=10)
         self.text_button(row, "テキストをコピー", "copy", self._copy_plain).pack(side="left")
+        self.text_button(row, "書き出す", "package", self._export_package).pack(side="left", padx=(2, 0))
         self.text_button(row, "フォルダ", "folder", self._open_folder).pack(side="left", padx=(2, 0))
-        self.text_button(row, "新規セッション", "add", self._new_session).pack(side="left", padx=(2, 0))
         self.send_btn = ctk.CTkButton(
             row, text="まとめてAIに渡す", image=glyph("send", 14, T["ACCENT_TEXT"]), compound="left", height=34,
             corner_radius=6, font=F["button"], fg_color=T["ACCENT"], hover_color=T["ACCENT_H"], text_color=T["ACCENT_TEXT"],
@@ -954,6 +963,43 @@ class App:
         s.write_feedback()
         self._copy(s.plain_text())
         self._flash("指示テキストをコピーしました（画像は「フォルダ」からドラッグ）", 6)
+
+    def _export_dir(self) -> Path:
+        """書き出しの保存先の初期フォルダ。前回の場所 → ダウンロード → デスクトップ → ホームの順。"""
+        last = self.cfg.get("export_dir")
+        candidates = [Path(last)] if last else []
+        candidates += [Path.home() / "Downloads", Path.home() / "Desktop", Path.home()]
+        return next((p for p in candidates if p.is_dir()), Path.home())
+
+    def _export_package(self) -> None:
+        """指示と画像を1つの zip にまとめて保存する（他の人に渡す用）。"""
+        s = self.ctrl.session
+        if not s or not s.entries:
+            self._flash("書き出す指摘がまだありません", 4, "info")
+            return
+        self._flush_text_saves()
+        busy = s.busy_count()
+        if busy and not messagebox.askyesno("KoeShot", f"文字起こし中の項目が{busy}件あります。\nこのまま書き出しますか？（その項目は指示なしになります）"):
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self.root, title="パッケージを書き出す", initialdir=str(self._export_dir()),
+            initialfile=f"KoeShot_{s.path.name}.zip", defaultextension=".zip", filetypes=[("zip ファイル", "*.zip")],
+        )
+        if not path:
+            return
+        try:
+            out = s.export_package(Path(path))
+        except Exception as e:
+            print(f"[export] {e!r}")
+            self._flash(f"⚠ 書き出せませんでした: {e}", 10)
+            return
+        self.cfg["export_dir"] = str(out.parent)
+        config.save(self.cfg)
+        self._flash(f"指示と画像を書き出しました（{out.name}）。このファイルを渡してください", 10)
+        try:  # 書き出したファイルを選んだ状態でエクスプローラーを開く
+            subprocess.Popen(f'explorer /select,"{out}"')
+        except Exception:
+            pass
 
     def _copy(self, text: str) -> None:
         self.root.clipboard_clear()
